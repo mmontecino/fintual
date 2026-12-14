@@ -1,10 +1,14 @@
 Rails.application.routes.draw do
-  # Define your application routes per the DSL in https://guides.rubyonrails.org/routing.html
-
-  # Reveal health status on /up that returns 200 if the app boots with no exceptions, otherwise 500.
-  # Can be used by load balancers and uptime monitors to verify that the app is live.
+  # Health check de Rails (útil para Docker / load balancers)
   get "up" => "rails/health#show", as: :rails_health_check
 
-  # Defines the root path route ("/")
-  # root "posts#index"
+  # Las acciones se identifican por su ticker en la URL: /stocks/AAPL
+  resources :stocks, only: %i[index show create], param: :symbol do
+    resources :prices, only: %i[index create], controller: "stock_prices"
+  end
+
+  resources :portfolios, only: %i[index show create] do
+    # Propuesta de rebalanceo (solo lectura, no ejecuta órdenes)
+    get :rebalance, on: :member
+  end
 end

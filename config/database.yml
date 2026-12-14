@@ -1,0 +1,22 @@
+# Configuración de base de datos. Los datos de conexión se leen desde variables
+# de entorno para que funcione tanto en Docker (host "db") como en otros entornos.
+default: &default
+  adapter: postgresql
+  encoding: unicode
+  max_connections: <%= ENV.fetch("RAILS_MAX_THREADS") { 5 } %>
+  host: <%= ENV.fetch("DATABASE_HOST") { "localhost" } %>
+  port: <%= ENV.fetch("DATABASE_PORT") { 5432 } %>
+  username: <%= ENV.fetch("DATABASE_USER") { "postgres" } %>
+  password: <%= ENV.fetch("DATABASE_PASSWORD") { "postgres" } %>
+
+development:
+  <<: *default
+  database: fintual_development
+
+test:
+  <<: *default
+  database: fintual_test
+
+production:
+  <<: *default
+  database: fintual_production

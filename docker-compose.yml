@@ -1,0 +1,52 @@
+# Servicios:
+#   db   -> PostgreSQL
+#   api  -> servidor Rails en http://localhost:3000
+#   test -> corre la suite de RSpec (docker compose run --rm test)
+x-app: &app
+  build: .
+  image: fintual-app
+  volumes:
+    - .:/app
+    - bundle:/usr/local/bundle
+  environment: &app-env
+    DATABASE_HOST: db
+    DATABASE_USER: postgres
+    DATABASE_PASSWORD: postgres
+  depends_on:
+    db:
+      condition: service_healthy
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 2s
+      timeout: 5s
+      retries: 15
+
+  api:
+    <<: *app
+    # Prepara la base (crea + migra) y levanta el servidor
+    command: bash -c "rm -f tmp/pids/server.pid && bin/rails db:prepare && bin/rails server -b 0.0.0.0 -p 3000"
+    ports:
+      - "3000:3000"
+    environment:
+      <<: *app-env
+      RAILS_ENV: development
+
+  test:
+    <<: *app
+    command: bash -c "bin/rails db:prepare && bundle exec rspec"
+    environment:
+      <<: *app-env
+      RAILS_ENV: test
+
+volumes:
+  pgdata:
+  bundle:

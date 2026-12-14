@@ -137,6 +137,16 @@ RSpec.describe "Portfolios", type: :request do
       expect(json["errors"].first).to match(/no allocations/)
     end
 
+    it "returns 422 when the allocation weights do not sum to 1" do
+      portfolio = create(:portfolio)
+      create(:allocation, portfolio: portfolio, stock: meta, weight: "0.5")
+
+      get "/portfolios/#{portfolio.id}/rebalance"
+
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(json["errors"]).to eq([ "allocation weights must sum to 1 (got 0.5)" ])
+    end
+
     it "returns 422 when a stock has no price" do
       portfolio = create(:portfolio)
       create(:allocation, portfolio: portfolio, stock: create(:stock, symbol: "NOPE"), weight: 1)

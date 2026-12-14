@@ -163,6 +163,14 @@ RSpec.describe Portfolios::RebalanceService do
       expect { result }.to raise_error(described_class::MissingAllocationError)
     end
 
+    it "raises when the weights do not sum to 1 (allocation created bypassing the portfolio)" do
+      hold(meta, 1)
+      allocate(meta, 1)
+      allocate(aapl, "0.1") # Allocation creada directamente: no pasa por la validación de Portfolio
+
+      expect { result }.to raise_error(described_class::InvalidAllocationError, "allocation weights must sum to 1 (got 1.1)")
+    end
+
     it "raises when an allocated stock has no price" do
       hold(meta, 1)
       allocate(create(:stock, symbol: "NOPE"), 1)

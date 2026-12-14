@@ -113,6 +113,59 @@ result.orders.first
 
 Los valores numéricos son `BigDecimal`; `to_s("F")` los muestra en notación decimal.
 
+#### Cambiar la distribución objetivo
+
+`Portfolio#update_allocations!` reemplaza la distribución **completa** a partir de un hash
+símbolo → peso. Se reemplaza entera (en vez de agregar acciones de a una) porque los pesos
+solo tienen sentido en conjunto: siempre deben sumar 1.
+
+Ejemplo: pasar de 40% META / 60% AAPL a 30% META / 50% AAPL / 20% GOOGL.
+
+```ruby
+# 1. La acción nueva tiene que existir y tener precio
+googl = Stock.create!(symbol: "GOOGL", name: "Alphabet")
+googl.stock_prices.create!(price: 150)
+
+# 2. Se define la nueva distribución en una sola operación
+portfolio.update_allocations!("META" => "0.3", "AAPL" => "0.5", "GOOGL" => "0.2")
+
+# 3. El rebalanceo usa el nuevo objetivo
+portfolio.rebalance.orders.each do |order|
+  puts "#{order.action} #{order.symbol} #{order.shares.to_s('F')} acciones ($#{order.amount.to_s('F')})"
+end
+# sell META 3.3 acciones ($1650.0)
+# sell TSLA 2.0 acciones ($500.0)
+# buy AAPL 6.25 acciones ($1250.0)
+# buy GOOGL 6.0 acciones ($900.0)
+```
+
+Comportamiento:
+
+- Las acciones que ya estaban en el objetivo **actualizan** su peso; las nuevas se **agregan**.
+- Las que no vienen en el hash **salen** del objetivo (si se tienen, el rebalanceo propone venderlas).
+- Los símbolos no distinguen mayúsculas: `meta:` o `"meta"` equivalen a `"META"`.
+- Es **todo o nada**: si algo es inválido se lanza una excepción y no se modifica ningún peso.
+
+```ruby
+portfolio.update_allocations!("META" => "0.5", "AAPL" => "0.4")
+# => ActiveRecord::RecordInvalid: Validation failed: Allocations weights must sum to 1 (got 0.9)
+
+portfolio.update_allocations!("META" => "0.5", "AMZN" => "0.5")
+# => Portfolio::UnknownStockError: Unknown stock symbols: AMZN
+```
+
+> **Ojo:** crear una `Allocation` directamente (`Allocation.create!(portfolio:, stock:, weight:)`)
+> no pasa por la validación de `Portfolio`, así que puede dejar pesos que no suman 1. Por eso
+> el rebalanceo vuelve a verificarlo antes de calcular y, si no cuadran, falla en vez de
+> proponer órdenes incorrectas:
+>
+> ```ruby
+> portfolio.rebalance
+> # => Portfolios::RebalanceService::InvalidAllocationError: allocation weights must sum to 1 (got 1.1)
+> ```
+>
+> Para modificar el objetivo, usar siempre `update_allocations!`.
+
 ## Modelo de dominio
 
 ```
@@ -181,9 +234,9 @@ TSLA no está en la distribución objetivo, así que se vende completa.
   exactas con 6 decimales (tres tercios = `0.333333 × 3 = 0.999999`).
 - **Solo lectura**: el servicio *propone* órdenes, no modifica los holdings ni las ejecuta.
   Ejecutarlas (contra un broker, registrando transacciones) es otra responsabilidad.
-- **Errores explícitos**: si el portfolio no tiene allocations (`MissingAllocationError`) o
-  una acción involucrada no tiene precio (`Portfolio::MissingPriceError`), no se adivina:
-  se informa el error (HTTP 422).
+- **Errores explícitos**: si el portfolio no tiene allocations (`MissingAllocationError`),
+  sus pesos no suman 1 (`InvalidAllocationError`) o una acción involucrada no tiene precio
+  (`Portfolio::MissingPriceError`), no se adivina: se informa el error (HTTP 422).
 - **Sin N+1**: holdings y allocations se cargan precargando el último precio de cada
   acción (`has_one :latest_price`), con una cantidad de consultas constante.
 

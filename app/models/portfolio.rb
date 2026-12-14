@@ -17,6 +17,9 @@ class Portfolio < ApplicationRecord
   # no hay forma de saber cuánto vale la posición ni cuánto comprar o vender.
   class MissingPriceError < StandardError; end
 
+  # Se lanza al definir una distribución que referencia acciones inexistentes
+  class UnknownStockError < StandardError; end
+
   has_many :holdings, dependent: :destroy
   has_many :allocations, dependent: :destroy
 
@@ -38,6 +41,39 @@ class Portfolio < ApplicationRecord
   # La lógica vive en Portfolios::RebalanceService para mantener el modelo liviano.
   def rebalance
     Portfolios::RebalanceService.call(self)
+  end
+
+  # Reemplaza la distribución objetivo completa a partir de un hash símbolo => peso:
+  #
+  #   portfolio.update_allocations!("META" => "0.3", "AAPL" => "0.5", "GOOGL" => "0.2")
+  #
+  # - Las acciones que ya estaban asignadas actualizan su peso.
+  # - Las nuevas se agregan.
+  # - Las que no vienen en el hash salen del objetivo (quedan con peso 0 => el
+  #   rebalanceo propondrá venderlas si se tienen).
+  #
+  # Se reemplaza la distribución entera (en vez de agregar de a una) porque los pesos
+  # solo tienen sentido en conjunto: deben sumar 1. Todo ocurre en una sola operación,
+  # así que si algo es inválido (símbolo inexistente, pesos que no suman 1) no se
+  # modifica nada y se lanza una excepción.
+  def update_allocations!(targets)
+    targets = targets.to_h.transform_keys { |symbol| symbol.to_s.strip.upcase }
+    stocks = Stock.where(symbol: targets.keys).index_by(&:symbol)
+
+    unknown = targets.keys - stocks.keys
+    raise UnknownStockError, "Unknown stock symbols: #{unknown.join(', ')}" if unknown.any?
+
+    current = allocations.index_by(&:stock_id)
+    target_stock_ids = stocks.values.map(&:id)
+
+    upserts = targets.map do |symbol, weight|
+      stock = stocks.fetch(symbol)
+      { id: current[stock.id]&.id, stock_id: stock.id, weight: weight }.compact
+    end
+    removals = current.except(*target_stock_ids).values.map { |allocation| { id: allocation.id, _destroy: true } }
+
+    update!(allocations_attributes: upserts + removals)
+    self
   end
 
   private

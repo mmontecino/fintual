@@ -31,6 +31,10 @@ module Portfolios
     class Error < StandardError; end
     # Sin distribución objetivo no hay contra qué rebalancear
     class MissingAllocationError < Error; end
+    # Los pesos no suman 1. Portfolio lo valida al guardar, pero una Allocation creada
+    # directamente (sin pasar por el portfolio) se salta esa validación; sin esta
+    # protección se propondría comprar más de lo que se vende.
+    class InvalidAllocationError < Error; end
 
     # Una orden sugerida para una acción.
     #   action: :buy o :sell
@@ -60,6 +64,7 @@ module Portfolios
 
     def call
       raise MissingAllocationError, "portfolio #{@portfolio.id} has no allocations" if allocations.empty?
+      ensure_weights_sum_to_one!
 
       total = total_value
       orders = stocks.filter_map { |stock| build_order(stock, total) }
@@ -86,6 +91,13 @@ module Portfolios
 
     def total_value
       holdings.values.sum(BigDecimal("0"), &:market_value)
+    end
+
+    def ensure_weights_sum_to_one!
+      total_weight = allocations.values.sum(BigDecimal("0"), &:weight)
+      return if (total_weight - 1).abs <= Portfolio::WEIGHT_SUM_TOLERANCE
+
+      raise InvalidAllocationError, "allocation weights must sum to 1 (got #{total_weight.to_s('F')})"
     end
 
     def price_of(stock)

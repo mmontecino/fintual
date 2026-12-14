@@ -32,6 +32,21 @@ con ActiveRecord refleja cómo viviría este módulo en producción. Aun así, e
 aislado en un servicio sin efectos secundarios: recibe un portfolio y devuelve una
 propuesta de órdenes, sin depender de HTTP ni modificar datos.
 
+## Interpretación del enunciado
+
+El enunciado deja algunos puntos abiertos. Estas son las lecturas que se tomaron y por qué:
+
+| Punto ambiguo | Interpretación | Por qué |
+|---|---|---|
+| *"Current Price method that receives the last available price"* | `current_price` **devuelve** el último precio registrado; no recibe argumentos. | "Receives" se lee como "obtiene". Para que exista un "último" precio se guarda el historial (`StockPrice`) y se toma el más reciente. Si se necesitara el precio a una fecha, sería un método aparte (ej: `price_at(time)`). |
+| *"A collection of Stocks"* | El portfolio tiene **posiciones** (`Holding`): una acción y **cuántas** se tienen. | Una lista de acciones sin cantidades no permite valorizar el portfolio ni calcular cuánto vender o comprar. |
+| *"40% META, 60% APPL"* | Cada peso es una **fracción** entre 0 y 1 (`0.4`), y la suma debe ser 1. | Opera directo en las fórmulas (`total × peso`) y evita ambigüedad entre `40` y `0.40`. Se admite una tolerancia de `0.0001` por redondeo. |
+| Acción que se tiene pero **no está** en la distribución | Su peso objetivo es 0%, así que se **vende completa**. | Si no forma parte del objetivo, no debería quedar en el portfolio balanceado. |
+| Portfolio **sin** distribución objetivo | Se responde con error, no con "vender todo". | Lo más probable es que falte configurar el objetivo, no que se quiera liquidar el portfolio. |
+| Qué debe entregar el rebalanceo | Una **propuesta** de órdenes (acción, cantidad de acciones y monto), sin ejecutarlas. | "Know which Stocks should be sold and which ones should be bought": se pide saber qué hacer, no hacerlo. |
+| ¿Entra o sale dinero? | No. El rebalanceo es **autofinanciado**: las ventas pagan las compras. | Es el caso base de un rebalanceo; aportes y retiros quedan como mejora. |
+| ¿Acciones enteras o fraccionarias? | **Fraccionarias** (6 decimales). | Permiten llegar exacto al objetivo, como en las apps de inversión modernas. Con acciones enteras habría que redondear y quedaría caja sin invertir. |
+
 ## Stack
 
 | Pieza | Versión |
@@ -66,6 +81,37 @@ Con los seeds cargados, el rebalanceo del portfolio de ejemplo ("Tech 40/60") se
 curl -s localhost:3000/portfolios              # para ver el id (1 en una base recién creada)
 curl -s localhost:3000/portfolios/1/rebalance
 ```
+
+### Uso desde la consola
+
+El rebalanceo es un método del propio `Portfolio`, así que se puede usar sin pasar por HTTP:
+
+```bash
+docker compose run --rm api bin/rails console
+```
+
+```ruby
+portfolio = Portfolio.find_by!(name: "Tech 40/60")   # creado por los seeds
+
+portfolio.total_value.to_s("F")   # => "4500.0"
+
+result = portfolio.rebalance      # => Portfolios::RebalanceService::Result
+result.balanced?                  # => false
+
+result.orders.each do |order|
+  puts "#{order.action} #{order.symbol} #{order.shares.to_s('F')} acciones ($#{order.amount.to_s('F')})"
+end
+# sell META 2.4 acciones ($1200.0)
+# sell TSLA 2.0 acciones ($500.0)
+# buy AAPL 8.5 acciones ($1700.0)
+
+result.orders.first
+# => #<data Portfolios::RebalanceService::Order symbol="META", action=:sell, shares=0.24e1,
+#    amount=0.12e4, price=0.5e3, current_shares=0.6e1, target_shares=0.36e1,
+#    current_weight=0.666667e0, target_weight=0.4e0>
+```
+
+Los valores numéricos son `BigDecimal`; `to_s("F")` los muestra en notación decimal.
 
 ## Modelo de dominio
 

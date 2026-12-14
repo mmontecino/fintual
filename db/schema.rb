@@ -10,9 +10,37 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_14_144010) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_14_144549) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
+
+  create_table "allocations", force: :cascade do |t|
+    t.bigint "portfolio_id", null: false
+    t.bigint "stock_id", null: false
+    t.decimal "weight", precision: 7, scale: 6, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["portfolio_id", "stock_id"], name: "index_allocations_on_portfolio_id_and_stock_id", unique: true
+    t.index ["portfolio_id"], name: "index_allocations_on_portfolio_id"
+    t.index ["stock_id"], name: "index_allocations_on_stock_id"
+  end
+
+  create_table "holdings", force: :cascade do |t|
+    t.bigint "portfolio_id", null: false
+    t.bigint "stock_id", null: false
+    t.decimal "shares", precision: 18, scale: 6, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["portfolio_id", "stock_id"], name: "index_holdings_on_portfolio_id_and_stock_id", unique: true
+    t.index ["portfolio_id"], name: "index_holdings_on_portfolio_id"
+    t.index ["stock_id"], name: "index_holdings_on_stock_id"
+  end
+
+  create_table "portfolios", force: :cascade do |t|
+    t.string "name", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+  end
 
   create_table "stock_prices", force: :cascade do |t|
     t.bigint "stock_id", null: false
@@ -32,5 +60,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_14_144010) do
     t.index ["symbol"], name: "index_stocks_on_symbol", unique: true
   end
 
+  add_foreign_key "allocations", "portfolios"
+  add_foreign_key "allocations", "stocks"
+  add_foreign_key "holdings", "portfolios"
+  add_foreign_key "holdings", "stocks"
   add_foreign_key "stock_prices", "stocks"
 end

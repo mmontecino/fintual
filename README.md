@@ -7,6 +7,31 @@ quedar alineado con esa distribución.
 
 Se expone como una API JSON en Rails, con PostgreSQL, y corre completamente en Docker.
 
+## Cómo se responde al enunciado
+
+El núcleo de la solución son **tres modelos y un servicio**; Rails, la base de datos y la
+API son una capa alrededor para poder usarlo y probarlo de punta a punta.
+
+| Lo que pide el enunciado | Dónde está |
+|---|---|
+| Una clase `Portfolio` con una colección de Stocks | [`Portfolio`](app/models/portfolio.rb) `has_many :holdings` ([`Holding`](app/models/holding.rb): acción + cantidad) |
+| Cada `Stock` tiene un método "Current Price" con el último precio disponible | [`Stock#current_price`](app/models/stock.rb) |
+| Una colección de Stocks "asignados" con la distribución objetivo (40% META / 60% AAPL) | [`Portfolio`](app/models/portfolio.rb) `has_many :allocations` ([`Allocation`](app/models/allocation.rb): acción + peso) |
+| Un método de rebalanceo que diga qué vender y qué comprar | [`Portfolio#rebalance`](app/models/portfolio.rb) → [`Portfolios::RebalanceService`](app/services/portfolios/rebalance_service.rb) |
+| Documentación y comentarios del razonamiento | Este README y los comentarios en cada archivo de arriba |
+
+Para revisar la solución basta con leer, en este orden:
+
+1. [`app/services/portfolios/rebalance_service.rb`](app/services/portfolios/rebalance_service.rb): el algoritmo, documentado paso a paso.
+2. [`app/models/portfolio.rb`](app/models/portfolio.rb), [`stock.rb`](app/models/stock.rb), [`holding.rb`](app/models/holding.rb) y [`allocation.rb`](app/models/allocation.rb): el modelo de datos y sus validaciones.
+3. [`spec/services/portfolios/rebalance_service_spec.rb`](spec/services/portfolios/rebalance_service_spec.rb): el ejemplo del enunciado y los casos borde, como especificación ejecutable.
+
+**¿Por qué Rails y una base de datos para algo "simple"?** En una app real de inversiones
+los precios, posiciones y objetivos se guardan y cambian en el tiempo, así que modelarlos
+con ActiveRecord refleja cómo viviría este módulo en producción. Aun así, el cálculo está
+aislado en un servicio sin efectos secundarios: recibe un portfolio y devuelve una
+propuesta de órdenes, sin depender de HTTP ni modificar datos.
+
 ## Stack
 
 | Pieza | Versión |

@@ -4,7 +4,7 @@
 #   - holdings:    lo que el portfolio TIENE hoy (cantidad de acciones por Stock)
 #   - allocations: lo que el portfolio QUIERE tener (fracción del valor total por Stock)
 #
-# El rebalanceo (Portfolios::RebalanceService) compara ambas para decidir qué comprar
+# El rebalanceo (Portfolios::RebalanceService, vía #rebalance) compara ambas para decidir qué comprar
 # y qué vender. Este modelo solo se encarga de la consistencia de los datos y de
 # valorizar la posición actual.
 class Portfolio < ApplicationRecord
@@ -32,6 +32,12 @@ class Portfolio < ApplicationRecord
   # Se precargan los últimos precios para no hacer una consulta por cada acción.
   def total_value
     holdings.includes(stock: :latest_price).sum(&:market_value)
+  end
+
+  # Atajo para obtener la propuesta de rebalanceo desde el propio portfolio.
+  # La lógica vive en Portfolios::RebalanceService para mantener el modelo liviano.
+  def rebalance
+    Portfolios::RebalanceService.call(self)
   end
 
   private

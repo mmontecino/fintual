@@ -1,1 +1,207 @@
-# fintual
+# Fintual · Portfolio Rebalance
+
+Módulo de gestión de portfolios para una app de inversiones: un `Portfolio` tiene una
+colección de `Stock`s, una distribución objetivo (*allocation*, ej: 40% META / 60% AAPL)
+y un método de **rebalanceo** que indica qué acciones vender y cuáles comprar para
+quedar alineado con esa distribución.
+
+Se expone como una API JSON en Rails, con PostgreSQL, y corre completamente en Docker.
+
+## Stack
+
+| Pieza | Versión |
+|---|---|
+| Ruby | 3.3 |
+| Rails (modo API) | 8.1 |
+| PostgreSQL | 16 |
+| Tests | RSpec 8, FactoryBot, shoulda-matchers |
+| Estilo | RuboCop (rubocop-rails-omakase) |
+
+## Cómo correrlo
+
+Requisito: Docker con `docker compose`.
+
+```bash
+# Levanta PostgreSQL y la API en http://localhost:3000 (crea y migra la base)
+docker compose up api
+
+# Carga datos de ejemplo (el escenario del enunciado), en otra terminal
+docker compose run --rm api bin/rails db:seed
+
+# Corre la suite de tests
+docker compose run --rm test
+
+# Linter
+docker compose run --rm --no-deps test bin/rubocop
+```
+
+Con los seeds cargados, el rebalanceo del portfolio de ejemplo ("Tech 40/60") se obtiene con:
+
+```bash
+curl -s localhost:3000/portfolios              # para ver el id (1 en una base recién creada)
+curl -s localhost:3000/portfolios/1/rebalance
+```
+
+## Modelo de dominio
+
+```
+Stock ──< StockPrice            historial de precios; el último es el "current price"
+  │
+  ├──< Holding >── Portfolio    lo que el portfolio TIENE (cantidad de acciones)
+  └──< Allocation >─┘           lo que el portfolio QUIERE tener (peso objetivo)
+```
+
+- **`Stock`**: acción identificada por su ticker (`symbol`, único, normalizado a mayúsculas).
+  `Stock#current_price` devuelve el **último precio disponible** (o `nil` si no tiene).
+- **`StockPrice`**: cada observación de precio con su `recorded_at`. Se guarda el historial
+  en vez de un único campo `price` para no perder trazabilidad; el precio actual es
+  simplemente el más reciente.
+- **`Holding`**: posición actual, `shares` acciones de un `Stock` (se permiten fracciones).
+- **`Allocation`**: peso objetivo de un `Stock` como fracción del valor total (`0.4` = 40%).
+- **`Portfolio`**: agrupa holdings y allocations. Valida que los pesos sumen 100% y que no
+  haya acciones repetidas. `total_value` valoriza la posición actual.
+
+La distinción entre *holdings* y *allocations* es la clave del ejercicio: el enunciado
+habla de "una colección de Stocks" (lo que se tiene) y de "una colección de Stocks
+asignados" (lo que se busca). Rebalancear es llevar la primera hacia la segunda.
+
+## Rebalanceo
+
+La lógica vive en un service object, `Portfolios::RebalanceService`
+([app/services/portfolios/rebalance_service.rb](app/services/portfolios/rebalance_service.rb)),
+para mantener los modelos livianos y el cálculo aislado y fácil de testear.
+`Portfolio#rebalance` es un atajo que delega en él.
+
+### Algoritmo
+
+1. **Valorizar** la posición actual: `total = Σ (acciones × precio actual)`.
+2. Tomar la **unión** de las acciones que se tienen y las que se quieren tener.
+3. Para cada acción:
+   - `valor objetivo = total × peso` (peso 0 si no está en la allocation)
+   - `acciones objetivo = valor objetivo / precio`, **truncado** a 6 decimales
+   - `diferencia = acciones objetivo − acciones actuales`
+   - diferencia > 0 ⇒ **comprar**; < 0 ⇒ **vender**; 0 ⇒ nada que hacer
+4. Ordenar: **ventas primero** (liberan el dinero), luego compras.
+
+### Ejemplo (los seeds)
+
+Precios: META 500, AAPL 200, TSLA 250. Objetivo: 40% META / 60% AAPL.
+
+| Acción | Tiene | Valor | Peso actual | Peso objetivo | Valor objetivo | Acciones objetivo | Orden |
+|---|---|---|---|---|---|---|---|
+| META | 6 | 3000 | 66.7% | 40% | 1800 | 3.6 | **vender 2.4** (1200) |
+| AAPL | 5 | 1000 | 22.2% | 60% | 2700 | 13.5 | **comprar 8.5** (1700) |
+| TSLA | 2 | 500 | 11.1% | 0% | 0 | 0 | **vender 2** (500) |
+| **Total** | | **4500** | | | | | vende 1700, compra 1700 |
+
+TSLA no está en la distribución objetivo, así que se vende completa.
+
+### Supuestos y decisiones
+
+- **Rebalanceo autofinanciado**: no entra ni sale dinero, solo se redistribuye el valor
+  actual. Lo que se compra se paga con lo que se vende.
+- **Acciones fraccionarias** (6 decimales), como en las apps de inversión modernas.
+  Permite llegar exacto a la distribución objetivo.
+- **Truncar, no redondear**: al truncar las acciones objetivo, el total comprado nunca
+  supera al total vendido. El remanente (fracciones de centavo) queda como caja.
+- **`BigDecimal` en todo**: precios, acciones y pesos se guardan como `decimal` en la base
+  y se operan como `BigDecimal`. `Float` introduciría errores de redondeo con dinero.
+- **Tolerancia en los pesos** (`0.0001`): hay distribuciones que no se pueden escribir
+  exactas con 6 decimales (tres tercios = `0.333333 × 3 = 0.999999`).
+- **Solo lectura**: el servicio *propone* órdenes, no modifica los holdings ni las ejecuta.
+  Ejecutarlas (contra un broker, registrando transacciones) es otra responsabilidad.
+- **Errores explícitos**: si el portfolio no tiene allocations (`MissingAllocationError`) o
+  una acción involucrada no tiene precio (`Portfolio::MissingPriceError`), no se adivina:
+  se informa el error (HTTP 422).
+- **Sin N+1**: holdings y allocations se cargan precargando el último precio de cada
+  acción (`has_one :latest_price`), con una cantidad de consultas constante.
+
+## API
+
+Todas las respuestas son JSON. Los decimales se devuelven como **string** para no perder
+precisión al parsear. Los errores siempre tienen la forma `{ "errors": ["..."] }`
+(400 parámetros faltantes, 404 no encontrado, 422 datos inválidos o no rebalanceable).
+
+| Método | Ruta | Descripción |
+|---|---|---|
+| `GET` | `/stocks` | Lista acciones con su precio actual |
+| `POST` | `/stocks` | Crea una acción, con precio inicial opcional |
+| `GET` | `/stocks/:symbol` | Detalle de una acción (ej: `/stocks/AAPL`) |
+| `GET` | `/stocks/:symbol/prices` | Historial de precios, más reciente primero |
+| `POST` | `/stocks/:symbol/prices` | Registra un precio (pasa a ser el actual) |
+| `GET` | `/portfolios` | Lista portfolios |
+| `POST` | `/portfolios` | Crea un portfolio con holdings y allocations por símbolo |
+| `GET` | `/portfolios/:id` | Detalle valorizado |
+| `GET` | `/portfolios/:id/rebalance` | Órdenes para llegar a la distribución objetivo |
+
+### Ejemplos
+
+```bash
+# Crear acciones con su precio
+curl -s -X POST localhost:3000/stocks -H 'Content-Type: application/json' \
+  -d '{"stock": {"symbol": "META", "name": "Meta Platforms", "price": "500"}}'
+curl -s -X POST localhost:3000/stocks -H 'Content-Type: application/json' \
+  -d '{"stock": {"symbol": "AAPL", "name": "Apple", "price": "200"}}'
+
+# Registrar un nuevo precio
+curl -s -X POST localhost:3000/stocks/AAPL/prices -H 'Content-Type: application/json' \
+  -d '{"price": {"price": "205.5"}}'
+
+# Crear un portfolio (las acciones se referencian por símbolo)
+curl -s -X POST localhost:3000/portfolios -H 'Content-Type: application/json' -d '{
+  "portfolio": {
+    "name": "Tech",
+    "holdings":    [{"symbol": "META", "shares": "6"},   {"symbol": "AAPL", "shares": "5"}],
+    "allocations": [{"symbol": "META", "weight": "0.4"}, {"symbol": "AAPL", "weight": "0.6"}]
+  }
+}'
+
+# Rebalanceo
+curl -s localhost:3000/portfolios/1/rebalance
+```
+
+Respuesta del rebalanceo (META 6 × 500, AAPL 5 × 200, objetivo 40/60):
+
+```json
+{
+  "portfolio_id": 1,
+  "total_value": "4000.0",
+  "balanced": false,
+  "orders": [
+    {
+      "symbol": "META", "action": "sell", "shares": "2.8", "amount": "1400.0", "price": "500.0",
+      "current_shares": "6.0", "target_shares": "3.2", "current_weight": "0.75", "target_weight": "0.4"
+    },
+    {
+      "symbol": "AAPL", "action": "buy", "shares": "7.0", "amount": "1400.0", "price": "200.0",
+      "current_shares": "5.0", "target_shares": "12.0", "current_weight": "0.25", "target_weight": "0.6"
+    }
+  ]
+}
+```
+
+## Estructura
+
+```
+app/
+  models/            Stock, StockPrice, Portfolio, Holding, Allocation
+  services/portfolios/rebalance_service.rb   lógica de rebalanceo
+  controllers/       stocks, stock_prices, portfolios (+ manejo de errores en ApplicationController)
+  serializers/       representación JSON de cada recurso
+spec/
+  models/            validaciones, current_price, total_value
+  services/          casos del rebalanceo (incluye el ejemplo del enunciado y casos borde)
+  requests/          endpoints de la API
+db/seeds.rb          escenario de ejemplo
+```
+
+## Posibles mejoras
+
+- **Umbral de rebalanceo**: no generar órdenes por desviaciones mínimas (ej: < 1%), para
+  evitar operaciones de montos irrisorios.
+- **Costos de transacción** y montos mínimos por orden.
+- **Acciones enteras** para mercados sin fracciones: requiere un algoritmo de asignación
+  (ej: greedy por mayor desviación) y deja más caja remanente.
+- **Aporte o retiro de dinero** junto con el rebalanceo (rebalancear usando caja nueva en
+  vez de vender).
+- Ejecución de órdenes, autenticación y paginación de listados.
